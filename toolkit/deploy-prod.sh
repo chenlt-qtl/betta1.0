@@ -86,11 +86,13 @@ interrupted=0
 in_rollback=0
 
 fail() { echo "错误：$*" >&2; exit 1; }
-for cmd in java nginx systemctl lsof tar flock; do command -v "$cmd" >/dev/null || fail "缺少命令 $cmd"; done
+for cmd in java nginx systemctl lsof tar flock locale; do command -v "$cmd" >/dev/null || fail "缺少命令 $cmd"; done
 exec 9>/tmp/betta-deploy.lock
 flock -n 9 || fail '已有部署正在执行'
 java_version=$(java -version 2>&1 | head -n 1 | sed -E 's/.*version "([0-9]+).*/\1/')
 [[ "$java_version" =~ ^[0-9]+$ ]] && [ "$java_version" -ge 17 ] || fail '需要 Java 17 或更高版本'
+# 文件名依赖系统 locale 解码；在停止旧服务前确认 UTF-8 locale 可用。
+[ "$(LC_ALL=C.utf8 locale charmap 2>/dev/null)" = UTF-8 ] || fail '服务器缺少可用的 C.utf8 locale'
 [ -r "$env_file" ] || fail "环境文件不可读取：$env_file"
 [ -f "$stage/backend.jar" ] && [ -s "$stage/frontend.tar.gz" ] || fail '上传制品不完整'
 mkdir -p "$app/backup" /data/web/backup "$stage/frontend"
@@ -111,6 +113,7 @@ done
 start_backend() {
     trap 'interrupted=1' HUP INT TERM
     (
+        export LC_ALL=C.utf8 LANG=C.utf8
         export BETTA_FRONT_BASE_URL ENG_PRONUNCIATION_ENABLED
         export ENG_PRONUNCIATION_TENCENT_APPID="$ENG_PRONUNCIATION_TENCENT_APP_ID"
         export ENG_PRONUNCIATION_TENCENT_SECRETID="$ENG_PRONUNCIATION_TENCENT_SECRET_ID"

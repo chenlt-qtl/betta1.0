@@ -189,3 +189,40 @@ rm -f "$LOCAL_REPO/betta-ui/node_modules/.invalid_direct"
 rm -f "$LOCAL_REPO/betta-ui/node_modules/.bin/vue-cli-service"
 run_failure missing_cli
 echo '通过：非 prod、构建或依赖失败时不上传'
+
+# 独立执行远端 locale 预检和启动函数，避免连接服务器或操作真实进程。
+SCRIPT="$PROJECT_DIR/toolkit/deploy-prod.sh"
+awk '/^\[ "\$\(LC_ALL=C\.utf8 locale charmap/ { print; found=1 } END { if (!found) exit 1 }' "$SCRIPT" > "$TEST_ROOT/locale-check"
+awk '/^start_backend\(\) \{/ { copying=1 } copying { print } copying && /^}/ { found=1; exit } END { if (!found) exit 1 }' "$SCRIPT" > "$TEST_ROOT/start-backend"
+awk '/^\[ "\$\(LC_ALL=C\.utf8 locale charmap/ { check=NR } /^    stop_pid "\$listener"/ { stop=NR } END { if (!check || !stop || check >= stop) exit 1 }' "$SCRIPT" || fail 'locale 预检必须在停止旧服务之前'
+cat > "$TEST_BIN/locale" <<'MOCK'
+#!/usr/bin/env bash
+[ "$LC_ALL" = C.utf8 ] && [ "${1:-}" = charmap ] || exit 1
+printf '%s\n' "${TEST_CHARMAP:-UTF-8}"
+MOCK
+cat > "$TEST_BIN/java" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s %s\n' "$LC_ALL" "$LANG"
+MOCK
+chmod +x "$TEST_BIN/locale" "$TEST_BIN/java"
+if ! (fail() { exit 1; }; source "$TEST_ROOT/locale-check"); then
+    fail '可用的 UTF-8 locale 应通过预检'
+fi
+if (fail() { exit 1; }; TEST_CHARMAP=ANSI_X3.4-1968; export TEST_CHARMAP; source "$TEST_ROOT/locale-check"); then
+    fail 'locale 不可用时应停止部署'
+fi
+(
+    source "$TEST_ROOT/start-backend"
+    app="$TEST_ROOT" jar="$TEST_ROOT/backend.jar" log="$TEST_ROOT/java-log"
+    BETTA_FRONT_BASE_URL=test ENG_PRONUNCIATION_ENABLED=true
+    ENG_PRONUNCIATION_TENCENT_APP_ID=test ENG_PRONUNCIATION_TENCENT_SECRET_ID=test ENG_PRONUNCIATION_TENCENT_SECRET_KEY=test
+    interrupted=0
+    rollback() { exit 1; }
+    for in_rollback in 0 1; do
+        start_backend
+        wait "$new_pid" || fail '模拟 Java 启动失败'
+    done
+    trap - HUP INT TERM
+)
+[ "$(grep -c '^C.utf8 C.utf8$' "$TEST_ROOT/java-log")" -eq 2 ] || fail '正常启动和回滚启动均须使用 UTF-8 locale'
+echo '通过：locale 预检及正常启动、回滚启动的编码环境'
