@@ -9,9 +9,8 @@ import { isRelogin } from '@/utils/request'
 
 NProgress.configure({ showSpinner: false })
 
-// /auto-login 是机器人自动登录中转页：用户还没有 token 时必须允许进入。
-// 业务页面本身（例如 /dance）不加入白名单，兑换成功后仍以正常登录态访问。
-const whiteList = ['/login', '/register', '/auto-login']
+// /dance 可直接访问，无需通过机器人中转页 /auto-login 兑换登录凭证。
+const whiteList = ['/login', '/register', '/auto-login', '/dance']
 
 const isWhiteList = (path) => {
   return whiteList.some(pattern => isPathMatch(pattern, path))
