@@ -79,6 +79,15 @@ export function updateNoteFavorite(data) {
   })
 }
 
+// 单独修改笔记文件的颜色，无需提交编辑器中的正文。
+export function updateNoteColor(data) {
+  return request({
+    url: '/system/note/color',
+    method: 'put',
+    data
+  })
+}
+
 export function getJournalSettings() {
   return request({
     url: '/system/note/journal/settings',

@@ -87,6 +87,15 @@ public class NoteFileController extends BaseController
         return success(favorite);
     }
 
+    /** 修改指定笔记的文件颜色，返回包含路径与生效颜色的节点。 */
+    @PreAuthorize("@ss.hasPermi('system:note:edit')")
+    @Log(title = "笔记颜色", businessType = BusinessType.UPDATE)
+    @PutMapping("/color")
+    public AjaxResult updateColor(@RequestBody NoteFileRequest request)
+    {
+        return success(noteFileService.updateColor(getUsername(), request.getPath(), request.getColor()));
+    }
+
     /**
      * 获取当前登录用户的日记保存目录设置。
      *
@@ -134,7 +143,7 @@ public class NoteFileController extends BaseController
     /**
      * 读取单篇笔记正文。
      *
-     * <p>返回内容、文件 hash 和图片资源前缀。前端保存时会带回 hash，用于检测是否被同步脚本或其他端修改。</p>
+     * <p>返回正文、正文版本、文件颜色和图片资源前缀。前端保存时会带回版本，以检测来自其他端的正文修改。</p>
      */
     @PreAuthorize("@ss.hasPermi('system:note:query')")
     @GetMapping("/content")
