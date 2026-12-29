@@ -27,7 +27,7 @@ export default {
       }
       robotAutoLogin(ticket).then(res => {
         // 后端兑换成功后返回正常系统 token。
-        // 写入 Cookie 和 Vuex 后，后续访问 /dance 等受保护页面会按普通登录态处理。
+        // 写入 Cookie 和 Vuex 后，后续访问受保护页面会按普通登录态处理。
         setToken(res.token)
         this.$store.commit('SET_TOKEN', res.token)
 
