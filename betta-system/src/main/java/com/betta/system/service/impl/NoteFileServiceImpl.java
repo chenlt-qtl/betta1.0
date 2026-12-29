@@ -153,11 +153,13 @@ public class NoteFileServiceImpl implements INoteFileService
         Path file = resolveNoteFile(userName, path, true);
         try
         {
+            NoteColorMetadata metadata = NoteColorMetadata.parse(Files.readString(file, StandardCharsets.UTF_8));
             NoteContent content = new NoteContent();
             content.setPath(toRelative(vaultRoot(userName), file));
-            content.setContent(Files.readString(file, StandardCharsets.UTF_8));
+            content.setContent(metadata.editableContent());
+            content.setColor(metadata.color());
             content.setUpdateTime(Files.getLastModifiedTime(file).toMillis());
-            content.setHash(hash(file));
+            content.setHash(hash(metadata.versionContent().getBytes(StandardCharsets.UTF_8)));
             content.setResourceBase(Constants.RESOURCE_PREFIX + "/notes/" + userName + "/");
             return content;
         }
@@ -180,11 +182,26 @@ public class NoteFileServiceImpl implements INoteFileService
     {
         Path file = resolveNoteFile(userName, path, false);
         ensureDirectory(file.getParent());
-        // Web 端保存前带上上次读取的 hash；如果服务端文件已被同步脚本或其他端改动，则拒绝覆盖。
-        assertNoHashConflict(file, lastKnownHash);
         try
         {
-            Files.writeString(file, StringUtils.nvl(content, ""), StandardCharsets.UTF_8);
+            String draft = StringUtils.nvl(content, "");
+            if (Files.exists(file))
+            {
+                String current = Files.readString(file, StandardCharsets.UTF_8);
+                NoteColorMetadata metadata = NoteColorMetadata.parse(current);
+                // 颜色和正文分别编辑。接受旧客户端的原文件版本；真正的正文冲突仍须拒绝。
+                if (StringUtils.isNotBlank(lastKnownHash)
+                        && !lastKnownHash.equals(hash(metadata.versionContent().getBytes(StandardCharsets.UTF_8)))
+                        && !lastKnownHash.equals(hash(current.getBytes(StandardCharsets.UTF_8))))
+                {
+                    throw new ServiceException("笔记已被其他地方修改，请刷新后再保存");
+                }
+                replaceNoteText(file, metadata.withEditableContent(draft));
+            }
+            else
+            {
+                Files.writeString(file, draft, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
+            }
             return readContent(userName, toRelative(vaultRoot(userName), file));
         }
         catch (IOException e)
@@ -796,8 +813,18 @@ public class NoteFileServiceImpl implements INoteFileService
                 {
                     // 再次使用受限路径解析构造返回节点，确保接口永远不暴露隐藏文件或 vault 外文件。
                     Path noteFile = resolveExistingFavoriteNote(userName, favoritePath);
-                    nodes.add(toNode(root, noteFile));
+                    NoteTreeNode node = toNode(root, noteFile);
                     readablePaths.add(toRelative(root, noteFile));
+                    // 颜色读取失败不代表收藏失效，已有收藏不能因此从元数据中移除。
+                    try
+                    {
+                        node.setColor(NoteColorMetadata.readColor(noteFile));
+                    }
+                    catch (IOException e)
+                    {
+                        node.setColor(NoteColorMetadata.DEFAULT_COLOR);
+                    }
+                    nodes.add(node);
                 }
                 catch (IOException | ServiceException ignored)
                 {
@@ -840,6 +867,59 @@ public class NoteFileServiceImpl implements INoteFileService
                 writeFavoritePaths(root, favoritePaths);
             }
             return favoritePaths.contains(favoritePath);
+        }
+    }
+
+    @Override
+    public NoteTreeNode updateColor(String userName, String path, String color)
+    {
+        if (!NoteColorMetadata.isSupported(color))
+        {
+            throw new ServiceException("请选择有效的笔记颜色");
+        }
+        synchronized (noteImageRecycleLock(userName))
+        {
+            Path file = resolveExistingMarkdown(userName, path);
+            try
+            {
+                String current = Files.readString(file, StandardCharsets.UTF_8);
+                String updated = NoteColorMetadata.parse(current).withColor(color);
+                if (!updated.equals(current))
+                {
+                    replaceNoteText(file, updated);
+                }
+                NoteTreeNode result = toNode(vaultRoot(userName), file);
+                result.setColor(color);
+                return result;
+            }
+            catch (IOException e)
+            {
+                throw serviceException("保存笔记颜色失败", e);
+            }
+        }
+    }
+
+    /** 完整写入后替换已有笔记，避免失败或并发读取时只看到部分文件，同时保留源文件权限。 */
+    private void replaceNoteText(Path file, String text) throws IOException
+    {
+        Path target = file.toRealPath();
+        Path temp = Files.createTempFile(target.getParent(), ".note-", ".tmp");
+        try
+        {
+            Files.copy(target, temp, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+            Files.writeString(temp, text, StandardCharsets.UTF_8);
+            try
+            {
+                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            }
+            catch (AtomicMoveNotSupportedException e)
+            {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+        finally
+        {
+            Files.deleteIfExists(temp);
         }
     }
 
@@ -948,7 +1028,7 @@ public class NoteFileServiceImpl implements INoteFileService
                 try
                 {
                     String name = path.getFileName().toString();
-                    String text = Files.readString(path, StandardCharsets.UTF_8);
+                    String text = NoteColorMetadata.parse(Files.readString(path, StandardCharsets.UTF_8)).editableContent();
                     String lowerText = text.toLowerCase(Locale.ROOT);
                     if (name.toLowerCase(Locale.ROOT).contains(lowerKeyword) || lowerText.contains(lowerKeyword))
                     {
@@ -1392,7 +1472,7 @@ public class NoteFileServiceImpl implements INoteFileService
                 return "";
             }
             assertReadableJournalFile(latestFile, "历史日记文件非法");
-            return Files.readString(latestFile, StandardCharsets.UTF_8);
+            return NoteColorMetadata.parse(Files.readString(latestFile, StandardCharsets.UTF_8)).editableContent();
         }
         catch (ServiceException e)
         {
@@ -1682,6 +1762,12 @@ public class NoteFileServiceImpl implements INoteFileService
         {
             throw new ServiceException("收藏笔记路径不能包含换行符");
         }
+        return resolveExistingMarkdown(userName, relativePath);
+    }
+
+    /** 校验笔记的真实目标仍是当前 vault 中的可见 Markdown 文件。 */
+    private Path resolveExistingMarkdown(String userName, String relativePath)
+    {
         Path root = vaultRoot(userName);
         Path noteFile = resolveNoteFile(userName, relativePath, true);
         try
@@ -1691,12 +1777,12 @@ public class NoteFileServiceImpl implements INoteFileService
             // 对符号链接解析后的真实目标重新执行边界、普通文件、Markdown 与隐藏路径校验。
             if (!realNoteFile.startsWith(realRoot))
             {
-                throw new ServiceException("收藏路径越界");
+                throw new ServiceException("笔记路径越界");
             }
             if (!Files.isRegularFile(realNoteFile, LinkOption.NOFOLLOW_LINKS) || !isMarkdown(realNoteFile)
                     || isIgnored(realRoot, realNoteFile))
             {
-                throw new ServiceException("只能收藏真实存在的非隐藏 Markdown 文件");
+                throw new ServiceException("仅支持真实存在的非隐藏 Markdown 笔记");
             }
             return noteFile;
         }
@@ -1710,7 +1796,7 @@ public class NoteFileServiceImpl implements INoteFileService
         }
         catch (RuntimeException e)
         {
-            throw serviceException("校验收藏笔记失败", e);
+            throw serviceException("校验笔记文件失败", e);
         }
     }
 
@@ -2385,10 +2471,14 @@ public class NoteFileServiceImpl implements INoteFileService
 
     private String hash(Path path) throws IOException
     {
+        return hash(Files.readAllBytes(path));
+    }
+
+    private String hash(byte[] bytes) throws IOException
+    {
         try
         {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] bytes = Files.readAllBytes(path);
             byte[] hash = digest.digest(bytes);
             StringBuilder builder = new StringBuilder();
             for (byte item : hash)
@@ -2400,25 +2490,6 @@ public class NoteFileServiceImpl implements INoteFileService
         catch (Exception e)
         {
             throw new IOException("计算文件Hash失败", e);
-        }
-    }
-
-    private void assertNoHashConflict(Path file, String lastKnownHash)
-    {
-        if (!Files.exists(file) || StringUtils.isBlank(lastKnownHash))
-        {
-            return;
-        }
-        try
-        {
-            if (!hash(file).equals(lastKnownHash))
-            {
-                throw new ServiceException("笔记已被其他地方修改，请刷新后再保存");
-            }
-        }
-        catch (IOException e)
-        {
-            throw new ServiceException("检测笔记冲突失败");
         }
     }
 

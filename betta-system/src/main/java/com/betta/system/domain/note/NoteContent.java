@@ -6,6 +6,9 @@ public class NoteContent
 
     private String content;
 
+    /** 文件头的笔记颜色，未设置时为 slate。 */
+    private String color;
+
     private Long updateTime;
 
     private String hash;
@@ -30,6 +33,16 @@ public class NoteContent
     public void setContent(String content)
     {
         this.content = content;
+    }
+
+    public String getColor()
+    {
+        return color;
+    }
+
+    public void setColor(String color)
+    {
+        this.color = color;
     }
 
     public Long getUpdateTime()

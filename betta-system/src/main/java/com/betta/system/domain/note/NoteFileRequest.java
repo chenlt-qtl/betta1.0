@@ -23,11 +23,24 @@ public class NoteFileRequest
 
     private String content;
 
-    /** 前端上次读取到的文件哈希，用于保存时检测并发冲突。 */
+    /** 前端上次读取的可编辑正文版本，用于保存时检测并发冲突。 */
     private String lastKnownHash;
 
     /** 期望设置的收藏状态，true 表示收藏，false 表示取消收藏。 */
     private Boolean favorite;
+
+    /** 写入当前笔记文件头的色板标识。 */
+    private String color;
+
+    public String getColor()
+    {
+        return color;
+    }
+
+    public void setColor(String color)
+    {
+        this.color = color;
+    }
 
     public String getPath()
     {

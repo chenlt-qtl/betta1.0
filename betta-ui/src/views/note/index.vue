@@ -25,6 +25,25 @@
       <el-tooltip content="日记设置" placement="right">
         <i class="el-icon-setting" @click="openJournalSettings" v-hasPermi="['system:note:list']"></i>
       </el-tooltip>
+      <div v-if="favoriteShortcuts.length" class="favorite-rail" role="group" aria-label="收藏笔记快捷打开">
+        <div class="favorite-shortcuts">
+          <button
+            v-for="item in favoriteShortcuts"
+            :key="item.path"
+            class="favorite-shortcut"
+            type="button"
+            :title="item.path"
+            :aria-label="'打开笔记 ' + item.path"
+            :aria-current="item.path === currentPath ? 'page' : null"
+            :style="{ backgroundColor: item.background }"
+            @click="openNote(item.path)"
+          >
+            <span v-if="item.initial">{{ item.initial }}</span>
+            <span v-else class="el-icon-document" aria-hidden="true"></span>
+            <span v-if="item.path === currentPath" class="el-icon-check" aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
       <el-tooltip :content="sidebarCollapsed ? '展开侧栏' : '收起侧栏'" placement="right">
         <i
           class="sidebar-toggle"
@@ -141,13 +160,22 @@
               <el-button type="text" size="mini" @click="loadFavorites">重新加载</el-button>
             </div>
             <div
-              v-for="item in favoriteNotes"
+              v-for="item in favoriteShortcuts"
               :key="item.path"
               class="favorite-item"
-              @click="openNote(item.path)"
             >
-              <div class="favorite-title">{{ item.name }}</div>
-              <div class="favorite-path">{{ item.path }}</div>
+              <button type="button" class="favorite-open" @click="openNote(item.path)">
+                <span class="favorite-title">{{ item.name }}</span>
+                <span class="favorite-path">{{ item.path }}</span>
+              </button>
+              <note-color-picker
+                v-hasPermi="['system:note:edit']"
+                class="favorite-color-picker"
+                :value="item.color"
+                :disabled="item.saving"
+                :label="'设置笔记颜色 ' + item.path"
+                @change="setNoteColor(item.path, $event)"
+              />
             </div>
             <div v-if="!favoriteLoadError && !favoriteNotes.length" class="favorite-empty">暂无收藏笔记。</div>
           </template>
@@ -221,6 +249,15 @@
               ></el-button>
             </span>
           </el-tooltip>
+          <note-color-picker
+            v-if="currentNodeType === 'file' && noteColors[currentPath]"
+            :key="currentPath"
+            v-hasPermi="['system:note:edit']"
+            :value="noteColors[currentPath].color"
+            :disabled="noteColors[currentPath].saving"
+            :label="'设置笔记颜色 ' + currentPath"
+            @change="setNoteColor(currentPath, $event)"
+          />
           <el-button size="mini" icon="el-icon-check" type="primary" :disabled="!currentPath || currentNodeType !== 'file' || !dirty" @click="save" v-hasPermi="['system:note:edit']">保存</el-button>
           <el-button size="mini" icon="el-icon-download" :disabled="!currentPath || currentNodeType !== 'file'" @click="handleDownload" v-hasPermi="['system:note:download']"></el-button>
           <el-button size="mini" icon="el-icon-delete" type="danger" plain :disabled="!currentPath" @click="handleDelete" v-hasPermi="['system:note:remove']"></el-button>
@@ -329,6 +366,8 @@
 <script>
 import { saveAs } from 'file-saver'
 import NoteMarkdown from '@/components/NoteMarkdown'
+import NoteColorPicker from './NoteColorPicker'
+import { DEFAULT_NOTE_COLOR, NOTE_COLORS } from './noteColors'
 import {
   createNoteFile,
   deleteNoteFile,
@@ -343,12 +382,17 @@ import {
   saveNoteContent,
   searchNotes,
   updateJournalSettings,
+  updateNoteColor,
   updateNoteFavorite
 } from '@/api/note'
 
+function isNoteColor(color) {
+  return typeof color === 'string' && Object.prototype.hasOwnProperty.call(NOTE_COLORS, color)
+}
+
 export default {
   name: 'NoteIndex',
-  components: { NoteMarkdown },
+  components: { NoteMarkdown, NoteColorPicker },
   data() {
     return {
       // 左侧搜索关键词；搜索面板输入时会做防抖请求。
@@ -375,6 +419,9 @@ export default {
       favoriteLoadError: false,
       favoriteLoadSeq: 0,
       favoriteUpdating: false,
+      // 收藏圆签、列表和页签共用每篇笔记的颜色；请求序号防止迟到的读取覆盖刚保存的颜色。
+      noteColors: Object.create(null),
+      colorRequestSeq: 0,
       // 日记创建和设置分别加锁，防止连续点击产生重复请求或旧设置覆盖新选择。
       journalOpening: false,
       journalSettingsVisible: false,
@@ -476,6 +523,23 @@ export default {
     },
     currentFavorite() {
       return this.currentNodeType === 'file' && this.favoriteNotes.some(item => item.path === this.currentPath)
+    },
+    favoriteShortcuts() {
+      return this.favoriteNotes.map(item => {
+        const title = this.fileTitle(item.path)
+        // 纯数字标题保留首位数字（含前导零），其他标题跳过开头的编号。
+        const shortTitle = /^\p{Nd}+$/u.test(title) ? title : title.replace(/^[\p{Nd}.\s]+/u, '')
+        const state = this.noteColors[item.path]
+        const color = state ? state.color : DEFAULT_NOTE_COLOR
+        return {
+          name: item.name,
+          path: item.path,
+          initial: Array.from(shortTitle)[0] || '',
+          color,
+          saving: !state || state.saving,
+          background: NOTE_COLORS[color].hex
+        }
+      })
     }
   },
   mounted() {
@@ -563,6 +627,7 @@ export default {
     loadFavorites() {
       // 仅允许最后发起的请求落地，避免旧响应覆盖收藏操作、重命名或删除后的新状态。
       const seq = ++this.favoriteLoadSeq
+      const colorSeq = ++this.colorRequestSeq
       this.favoriteLoading = true
       this.favoriteLoadError = false
       return getFavoriteNotes().then(res => {
@@ -571,6 +636,8 @@ export default {
           return true
         }
         this.favoriteNotes = res.data || []
+        this.favoriteNotes.forEach(note => this.readNoteColor(note, colorSeq))
+        this.pruneNoteColors()
         return true
       }).catch(() => {
         // 加载失败时保留已有列表；错误状态只由最新请求维护，旧请求失败不干扰当前视图。
@@ -583,6 +650,75 @@ export default {
       }).finally(() => {
         if (seq === this.favoriteLoadSeq) {
           this.favoriteLoading = false
+        }
+      })
+    },
+    readNoteColor(note, seq) {
+      if (!note || !note.path) return
+      const state = this.noteColors[note.path]
+      const color = isNoteColor(note.color) ? note.color : DEFAULT_NOTE_COLOR
+      if (!state) {
+        this.$set(this.noteColors, note.path, { color, seq, saving: false })
+      } else if (seq > state.seq) {
+        state.color = color
+        state.seq = seq
+      }
+    },
+    setNoteColor(path, color) {
+      const state = this.noteColors[path]
+      if (!state || state.saving || !isNoteColor(color)) return
+      state.saving = true
+      return updateNoteColor({ path, color }).then(({ data }) => {
+        if (!data || !isNoteColor(data.color)) {
+          this.$modal.msgWarning('未能确认笔记颜色，请重试')
+          return
+        }
+        // 即使切走页签或移动了文件，也只更新发起操作的笔记，不回填正文或草稿版本。
+        state.color = data.color
+        state.seq = ++this.colorRequestSeq
+      }).catch(() => {
+        // 请求层已显示服务端错误；保留原色，以便重试。
+      }).finally(() => {
+        state.saving = false
+        this.pruneNoteColors()
+      })
+    },
+    pruneNoteColors() {
+      // 打开或选色请求结束前保留状态，避免重开同一笔记时丢失正在保存的颜色。
+      const retained = new Set(this.favoriteNotes.map(note => note.path))
+      this.openNotes.forEach(note => retained.add(note.path))
+      Object.keys(this.noteColors).forEach(path => {
+        if (!retained.has(path) && !this.openingNotePaths[path] && !this.noteColors[path].saving) {
+          this.$delete(this.noteColors, path)
+        }
+      })
+    },
+    updateNotePathReferences(source, type, target) {
+      // 文件操作已成功，先同步本地快捷入口，避免列表刷新失败时仍指向旧路径。
+      if (target) {
+        this.favoriteNotes = this.favoriteNotes.map(note => {
+          const path = this.replaceMovedPath(note.path, source, type, target)
+          return path === note.path ? note : { ...note, path, name: this.basename(path) }
+        })
+      } else {
+        this.favoriteNotes = this.favoriteNotes.filter(note => !this.isSameOrDescendantPath(note.path, source, type))
+      }
+      // 在途读取随文件迁移，删除时直接失效，避免旧响应重新打开原路径。
+      Object.keys(this.openingNotePaths).forEach(path => {
+        if (!this.isSameOrDescendantPath(path, source, type)) return
+        const request = this.openingNotePaths[path]
+        this.$delete(this.openingNotePaths, path)
+        if (target) {
+          request.path = this.replaceMovedPath(path, source, type, target)
+          this.$set(this.openingNotePaths, request.path, request)
+        }
+      })
+      Object.keys(this.noteColors).forEach(path => {
+        if (this.isSameOrDescendantPath(path, source, type)) {
+          if (target) {
+            this.$set(this.noteColors, this.replaceMovedPath(path, source, type, target), this.noteColors[path])
+          }
+          this.$delete(this.noteColors, path)
         }
       })
     },
@@ -810,6 +946,7 @@ export default {
         if (!movedPath) {
           return
         }
+        this.updateNotePathReferences(source, sourceTypes[index], movedPath)
         this.openNotes.forEach(note => {
           note.path = this.replaceMovedPath(note.path, source, sourceTypes[index], movedPath)
         })
@@ -882,10 +1019,12 @@ export default {
           dirty: this.dirty
         }
         const openSeq = ++this.noteOpenSeq
+        const colorSeq = ++this.colorRequestSeq
         this.journalOpening = true
         // 接口已经返回完整正文，直接打开可避免创建后再发起一次内容读取。
         openTodayJournal().then(res => {
           this.loadTree()
+          this.readNoteColor(res.data, colorSeq)
           const contextUnchanged = this.noteContextVersion === context.version
             && this.content === context.content
             && this.dirty === context.dirty
@@ -948,18 +1087,27 @@ export default {
         this.activateNoteTab(openedNote.id)
         return
       }
-      let request = this.openingNotePaths[path]
-      if (!request) {
-        request = getNoteContent(path).then(res => res.data || {})
-        this.$set(this.openingNotePaths, path, request)
+      // 重复点击只更新激活顺序，同一笔记的正文和颜色只读取一次。
+      const pending = this.openingNotePaths[path]
+      if (pending) {
+        pending.seq = seq
+        return
       }
-      request.then(data => {
-        // 并发打开多个笔记时全部生成页签，仅最后一次点击的笔记获得焦点。
-        this.applyNoteContent(data, seq === this.noteOpenSeq)
-      }).finally(() => {
-        if (this.openingNotePaths[path] === request) {
-          this.$delete(this.openingNotePaths, path)
+      const request = { path, seq }
+      const colorSeq = ++this.colorRequestSeq
+      this.$set(this.openingNotePaths, path, request)
+      getNoteContent(path).catch(() => null).then(res => {
+        if (this.openingNotePaths[request.path] !== request) return
+        this.$delete(this.openingNotePaths, request.path)
+        if (!res || !res.data) {
+          // 请求层已提示错误，重开失败后释放此前为选色保留的缓存。
+          this.pruneNoteColors()
+          return
         }
+        const data = request.path === path ? res.data : { ...res.data, path: request.path }
+        this.readNoteColor(data, colorSeq)
+        // 并发打开多个笔记时全部生成页签，仅最后一次点击的笔记获得焦点。
+        this.applyNoteContent(data, request.seq === this.noteOpenSeq)
       })
     },
     applyNoteContent(data, activate = true) {
@@ -1059,6 +1207,7 @@ export default {
       }
       const wasActive = this.activeNoteId === id
       this.openNotes.splice(index, 1)
+      this.pruneNoteColors()
       if (!wasActive) {
         return
       }
@@ -1111,6 +1260,7 @@ export default {
       }
       const savingPath = note.path
       const savingContent = note.content
+      const colorSeq = ++this.colorRequestSeq
       const request = saveNoteContent({
         path: savingPath,
         content: savingContent,
@@ -1120,6 +1270,10 @@ export default {
         // 路径已被移动或重命名时，迟到的保存响应不得覆盖页签的新路径状态。
         if (note.path !== savingPath) {
           return
+        }
+        // 页签关闭后，迟到的正文保存响应只更新仍在使用的颜色缓存。
+        if (this.noteColors[savingPath]) {
+          this.readNoteColor(data, colorSeq)
         }
         if (data.path !== note.path && note.id === this.activeNoteId) {
           this.incrementNoteContextVersion()
@@ -1240,6 +1394,7 @@ export default {
       })
     },
     updatePathsAfterRename(oldPath, newPath, type) {
+      this.updateNotePathReferences(oldPath, type, newPath)
       this.openNotes.forEach(note => {
         note.path = this.replaceMovedPath(note.path, oldPath, type, newPath)
         note.title = this.fileTitle(note.path)
@@ -1248,6 +1403,7 @@ export default {
       this.selectedFolderPath = this.replaceMovedPath(this.selectedFolderPath, oldPath, type, newPath)
     },
     closeDeletedNoteTabs(path, type) {
+      this.updateNotePathReferences(path, type)
       const activeIndex = this.openNotes.findIndex(note => note.id === this.activeNoteId)
       this.openNotes = this.openNotes.filter(note => !this.isSameOrDescendantPath(note.path, path, type))
       if (this.activeNoteId && this.findOpenNoteById(this.activeNoteId)) {
@@ -1337,6 +1493,72 @@ export default {
 .note-rail .sidebar-toggle {
   margin-top: auto;
   margin-bottom: 14px;
+}
+
+.favorite-rail {
+  width: calc(100% - 8px);
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.favorite-rail::before {
+  content: '';
+  width: 26px;
+  height: 1px;
+  flex-shrink: 0;
+  margin: 0 auto 8px;
+  background: #bfc3c7;
+}
+
+.favorite-shortcuts {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 0;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  border-radius: 6px;
+}
+
+.favorite-shortcut {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 28px;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #303538;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.favorite-shortcut .el-icon-check {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #643d5a;
+  color: #fff;
+  font-size: 9px;
+  font-weight: bold;
+  line-height: 11px;
+}
+
+.favorite-shortcut:focus-visible {
+  outline: 1px solid #54797e;
+  outline-offset: 1px;
 }
 
 .note-sidebar {
@@ -1515,11 +1737,40 @@ export default {
   font-size: 14px;
 }
 
+.search-item {
+  padding: 9px 10px;
+  cursor: pointer;
+}
+
 .search-item,
 .favorite-item {
-  padding: 9px 10px;
   border-radius: 6px;
+}
+
+.favorite-item {
+  display: flex;
+  align-items: flex-start;
+}
+
+.favorite-open {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  text-align: left;
+  font: inherit;
   cursor: pointer;
+}
+
+.favorite-open span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.favorite-color-picker {
+  margin: 6px 4px 0 0;
 }
 
 .search-item:hover,
@@ -1764,10 +2015,11 @@ export default {
 
   .note-rail {
     width: 100%;
-    height: 42px;
-    flex: 0 0 42px;
+    flex: 0 0 auto;
     flex-direction: row;
-    padding: 0 12px;
+    flex-wrap: wrap;
+    gap: 0 18px;
+    padding: 6px 12px;
     border-right: none;
     border-bottom: 1px solid #e6e6e6;
   }
@@ -1776,6 +2028,25 @@ export default {
     margin-top: 0;
     margin-bottom: 0;
     margin-left: auto;
+  }
+
+  .favorite-rail {
+    order: 1;
+    flex: 0 0 100%;
+    min-width: 0;
+    margin-top: 6px;
+  }
+
+  .favorite-rail::before {
+    width: 100%;
+    margin-bottom: 4px;
+  }
+
+  .favorite-shortcuts {
+    flex-direction: row;
+    min-height: 34px;
+    padding: 3px 6px;
+    overflow: auto hidden;
   }
 
   .note-sidebar {
@@ -1794,6 +2065,7 @@ export default {
 
   .workspace-topbar {
     grid-template-columns: auto minmax(0, 1fr);
+    flex-basis: auto;
     height: auto;
     min-height: 44px;
   }

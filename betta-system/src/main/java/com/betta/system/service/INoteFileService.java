@@ -59,6 +59,9 @@ public interface INoteFileService
      */
     boolean favorite(String userName, String path, Boolean favorite);
 
+    /** 设置笔记文件的颜色并返回生效的节点，文件无需已收藏。 */
+    NoteTreeNode updateColor(String userName, String path, String color);
+
     /**
      * 查询当前用户的日记保存目录设置。
      *
