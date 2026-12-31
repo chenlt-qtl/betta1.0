@@ -56,7 +56,8 @@ async function run() {
   const notes = [
     { path: '1. 你好.md', color: 'sage' }, { path: a, color: 'amber' }, { path: b, color: 'rose' },
     { path: '1.2. NL2SQL.md', color: 'lavender' }, { path: '123.45.MD' }, { path: '2. 𠮷祥.md' },
-    { path: '１. 你好.md' }, { path: '333.md', color: 'unknown' }, { path: '归档/007.MD' }, { path: '１２３.md' }
+    { path: '１. 你好.md' }, { path: '333.md', color: 'unknown' }, { path: '归档/007.MD' }, { path: '１２３.md' },
+    { path: '清.md' }, { path: '清华大学.md' }, { path: '3. 林业资料汇总.md' }
   ].map(note => ({ ...note, name: path.basename(note.path) }))
   const contentReads = []
   const colorWrites = []
@@ -84,18 +85,43 @@ async function run() {
   const warnings = []
   page.$modal = { msgSuccess() {}, msgWarning(message) { warnings.push(message) } }
   await flush()
-  assert.deepStrictEqual(page.favoriteShortcuts.map(n => n.initial), ['你', '问', '问', 'N', '', '𠮷', '你', '3', '0', '１'])
   assert.strictEqual(page.favoriteShortcuts[4].color, 'slate')
   assert.strictEqual(page.favoriteShortcuts[7].color, 'slate')
   page.activePanel = 'favorites'
   page.toggleSidebar()
-  const buttons = () => findNodes(page._render(), n => n.data && n.data.staticClass === 'favorite-shortcut')
-  const checkedPaths = () => buttons()
-    .filter(button => button.children.some(child => child.data && child.data.staticClass === 'el-icon-check'))
-    .map(button => button.data.attrs.title)
+  const tooltips = () => findNodes(page._render(), n => n.tag === 'el-tooltip' && n.children.some(
+    child => child.data && child.data.staticClass === 'favorite-shortcut'
+  ))
+  const buttons = () => tooltips().map(tip => tip.children[0])
+  const checkedPaths = () => tooltips()
+    .filter(tip => tip.children[0].children.some(child => child.data && child.data.staticClass === 'el-icon-check'))
+    .map(tip => tip.data.attrs.content)
+  const visiblePaths = () => tooltips().filter(tip => tip.data.attrs.value).map(tip => tip.data.attrs.content)
   assert.strictEqual(buttons().length, notes.length)
+  const labels = buttons().map(button => {
+    const label = button.children.find(child => child.data && child.data.staticClass === 'favorite-shortcut-label')
+    return label ? label.children[0].text : ''
+  })
+  assert.deepStrictEqual(labels, [
+    '你好', '问数', '问数', 'NL', '', '𠮷祥', '你好', '33', '00', '１２',
+    '清', '清华', '林业'
+  ])
+  assert.ok(buttons()[4].children.some(child => child.data && child.data.staticClass === 'el-icon-document'))
   assert.deepStrictEqual(checkedPaths(), [])
-  assert.strictEqual(buttons()[1].data.attrs.title, a)
+  assert.ok(buttons().every(button => button.data.attrs.title === undefined))
+  assert.ok(tooltips().every(tip => 'manual' in tip.data.attrs && tip.data.attrs.transition === ''))
+  assert.deepStrictEqual(visiblePaths(), [])
+  buttons()[1].data.on.mouseenter()
+  assert.deepStrictEqual(visiblePaths(), [a])
+  buttons()[1].data.on.mouseleave()
+  buttons()[2].data.on.mouseenter()
+  assert.deepStrictEqual(visiblePaths(), [b])
+  buttons()[2].data.on.mouseleave()
+  assert.deepStrictEqual(visiblePaths(), [])
+  buttons()[1].data.on.focus()
+  assert.deepStrictEqual(visiblePaths(), [a])
+  buttons()[1].data.on.blur()
+  assert.deepStrictEqual(visiblePaths(), [])
   buttons()[1].data.on.click()
   await flush()
   assert.strictEqual(page.currentPath, a)
@@ -218,11 +244,11 @@ async function run() {
   assert.strictEqual(await page.loadFavorites(), false)
   assert.strictEqual(page.favoriteShortcuts[1].name, '问数.md')
   assert.strictEqual(page.favoriteShortcuts[1].color, 'teal')
-  assert.strictEqual(buttons()[1].data.attrs.title, '归档/问数.md')
+  assert.strictEqual(tooltips()[1].data.attrs.content, '归档/问数.md')
   assert.strictEqual(page.noteColors['归档/问数.md'].color, 'teal')
   page.closeDeletedNoteTabs('归档', 'directory')
   assert.strictEqual(await page.loadFavorites(), false)
-  assert.ok(!buttons().some(button => button.data.attrs.title.startsWith('归档/')))
+  assert.ok(!tooltips().some(tip => tip.data.attrs.content.startsWith('归档/')))
   assert.strictEqual(page.noteColors['归档/问数.md'], undefined)
   assert.strictEqual(page.noteColors[b].color, 'rose')
 
@@ -286,7 +312,7 @@ async function run() {
   favoriteList = []
   await page.loadFavorites()
   assert.strictEqual(page.noteColors[b], undefined)
-  console.log('收藏单字、页签草稿、选色、路径、缓存和乱序响应回归通过')
+  console.log('收藏快捷入口文字、页签草稿、选色、路径、缓存和乱序响应回归通过')
 }
 
 run().catch(error => {

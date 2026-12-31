@@ -27,21 +27,32 @@
       </el-tooltip>
       <div v-if="favoriteShortcuts.length" class="favorite-rail" role="group" aria-label="收藏笔记快捷打开">
         <div class="favorite-shortcuts">
-          <button
+          <el-tooltip
             v-for="item in favoriteShortcuts"
             :key="item.path"
-            class="favorite-shortcut"
-            type="button"
-            :title="item.path"
-            :aria-label="'打开笔记 ' + item.path"
-            :aria-current="item.path === currentPath ? 'page' : null"
-            :style="{ backgroundColor: item.background }"
-            @click="openNote(item.path)"
+            :content="item.path"
+            placement="right"
+            transition=""
+            manual
+            :value="favoriteTooltipPath === item.path"
           >
-            <span v-if="item.initial">{{ item.initial }}</span>
-            <span v-else class="el-icon-document" aria-hidden="true"></span>
-            <span v-if="item.path === currentPath" class="el-icon-check" aria-hidden="true"></span>
-          </button>
+            <button
+              class="favorite-shortcut"
+              type="button"
+              :aria-label="'打开笔记 ' + item.path"
+              :aria-current="item.path === currentPath ? 'page' : null"
+              :style="{ backgroundColor: item.background }"
+              @mouseenter="favoriteTooltipPath = item.path"
+              @mouseleave="hideFavoriteTooltip(item.path)"
+              @focus="favoriteTooltipPath = item.path"
+              @blur="hideFavoriteTooltip(item.path)"
+              @click="openNote(item.path)"
+            >
+              <span v-if="item.label" class="favorite-shortcut-label">{{ item.label }}</span>
+              <span v-else class="el-icon-document" aria-hidden="true"></span>
+              <span v-if="item.path === currentPath" class="el-icon-check" aria-hidden="true"></span>
+            </button>
+          </el-tooltip>
         </div>
       </div>
       <el-tooltip :content="sidebarCollapsed ? '展开侧栏' : '收起侧栏'" placement="right">
@@ -415,6 +426,8 @@ export default {
       searchSeq: 0,
       // 收藏列表是当前笔记收藏状态的唯一数据源，接口失败时不提前修改本地状态。
       favoriteNotes: [],
+      // 直接控制提示显隐，避免快速移入相邻圆签时旧提示延迟关闭。
+      favoriteTooltipPath: '',
       favoriteLoading: false,
       favoriteLoadError: false,
       favoriteLoadSeq: 0,
@@ -527,14 +540,14 @@ export default {
     favoriteShortcuts() {
       return this.favoriteNotes.map(item => {
         const title = this.fileTitle(item.path)
-        // 纯数字标题保留首位数字（含前导零），其他标题跳过开头的编号。
+        // 纯数字标题保留前导零，其他标题跳过开头的编号。
         const shortTitle = /^\p{Nd}+$/u.test(title) ? title : title.replace(/^[\p{Nd}.\s]+/u, '')
         const state = this.noteColors[item.path]
         const color = state ? state.color : DEFAULT_NOTE_COLOR
         return {
           name: item.name,
           path: item.path,
-          initial: Array.from(shortTitle)[0] || '',
+          label: Array.from(shortTitle).slice(0, 2).join(''),
           color,
           saving: !state || state.saving,
           background: NOTE_COLORS[color].hex
@@ -623,6 +636,10 @@ export default {
         this.ensureSelectedFolderExists()
         this.syncMoveSelectionWithTree()
       })
+    },
+    hideFavoriteTooltip(path) {
+      // 上一个按钮失焦时，鼠标可能已移到另一篇笔记。
+      if (this.favoriteTooltipPath === path) this.favoriteTooltipPath = ''
     },
     loadFavorites() {
       // 仅允许最后发起的请求落地，避免旧响应覆盖收藏操作、重命名或删除后的新状态。
@@ -1542,18 +1559,24 @@ export default {
   cursor: pointer;
 }
 
+.favorite-shortcut-label {
+  font-size: 11px;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+
 .favorite-shortcut .el-icon-check {
   position: absolute;
-  right: -1px;
-  bottom: -1px;
-  width: 11px;
-  height: 11px;
+  right: -4px;
+  bottom: -3px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   background: #643d5a;
   color: #fff;
-  font-size: 9px;
+  font-size: 8px;
   font-weight: bold;
-  line-height: 11px;
+  line-height: 9px;
 }
 
 .favorite-shortcut:focus-visible {
